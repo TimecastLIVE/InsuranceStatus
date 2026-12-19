@@ -1,0 +1,15 @@
+name: InsuranceStatus
+version: 1.0.0
+main: com.grandland.insurancestatus.InsuranceStatusPlugin
+api-version: '1.21'
+description: Displays remaining ItemInsurance coverage duration in chat and via /insurancetime
+author: GrandLand
+softdepend:
+  - ItemInsurance
+commands:
+  insurancetime:
+    description: Check how much time is left on your Item Insurance
+    usage: /insurancetime [player]
+    aliases:
+      - itime
+      - insurancecheck

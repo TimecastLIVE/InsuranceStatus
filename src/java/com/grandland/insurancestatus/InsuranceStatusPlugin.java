@@ -13,6 +13,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerCommandPreprocessEvent;
+import org.bukkit.event.player.PlayerCommandSendEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -178,6 +179,20 @@ public final class InsuranceStatusPlugin extends JavaPlugin implements CommandEx
                     sendStatus(player, player.getUniqueId(), player.getName(), true);
                 }
             }, 2L);
+        }
+    }
+
+    @EventHandler
+    public void onCommandSend(PlayerCommandSendEvent event) {
+        event.getCommands().removeIf(cmd -> cmd.toLowerCase(Locale.ROOT).startsWith("insurancestatus:"));
+        Player player = event.getPlayer();
+        boolean canUse = player.hasPermission("iteminsurance.use")
+                || player.isOp()
+                || player.hasPermission("duty.admin")
+                || player.hasPermission("duty.mod")
+                || player.hasPermission("iteminsurance.give");
+        if (!canUse) {
+            event.getCommands().remove("insurancetime");
         }
     }
 

@@ -34,7 +34,11 @@ for (const file of fs.readdirSync(path.join(__dirname, 'src', 'resources'))) {
   );
 }
 
-const outJar = path.join(distDir, 'InsuranceStatus-1.0.1.jar');
+const pluginYml = fs.readFileSync(path.join(__dirname, 'src', 'resources', 'plugin.yml'), 'utf8');
+const versionMatch = pluginYml.match(/^version:\s*['"]?([^'"\r\n]+)['"]?/m);
+const version = versionMatch ? versionMatch[1].trim() : '1.0.0';
+
+const outJar = path.join(distDir, `InsuranceStatus-${version}.jar`);
 console.log('Packaging', outJar);
 execFileSync('jar', ['cf', outJar, '-C', buildDir, '.'], { stdio: 'inherit' });
 console.log('Built:', outJar, `(${fs.statSync(outJar).size} bytes)`);

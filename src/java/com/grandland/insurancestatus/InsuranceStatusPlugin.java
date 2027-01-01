@@ -1,5 +1,6 @@
 package com.grandland.insurancestatus;
 
+import net.milkbowl.vault.economy.Economy;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.OfflinePlayer;
@@ -12,14 +13,17 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.player.PlayerCommandPreprocessEvent;
 import org.bukkit.event.player.PlayerCommandSendEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.RegisteredServiceProvider;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.io.File;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -28,12 +32,14 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 public final class InsuranceStatusPlugin extends JavaPlugin implements CommandExecutor, TabCompleter, Listener {
 
     private static final DateTimeFormatter EXPIRE_FMT =
             DateTimeFormatter.ofPattern("EEE, MMM d 'at' h:mm a", Locale.US);
     private static final long ONE_DAY_MS = 86_400_000L;
+    private final Map<UUID, Long> pendingCheckUntil = new ConcurrentHashMap<>();
 
     @Override
     public void onEnable() {
@@ -164,6 +170,108 @@ public final class InsuranceStatusPlugin extends JavaPlugin implements CommandEx
         receiver.sendMessage(ChatColor.GOLD + "[Insurance] " + ChatColor.WHITE + subject + ": "
                 + durColor + dur + " left"
                 + ChatColor.GRAY + " (expires " + ChatColor.WHITE + expiresAt + ChatColor.GRAY + ")");
+    }
+
+    private Economy getEconomy() {
+        RegisteredServiceProvider<Economy> rsp = Bukkit.getServicesManager().getRegistration(Economy.class);
+        return rsp != null ? rsp.getProvider() : null;
+    }
+
+    private double getCostPerDay() {
+        File pluginsDir = getDataFolder().getParentFile();
+        File cfgFile = new File(new File(pluginsDir, "ItemInsurance"), "config.yml");
+        if (!cfgFile.exists()) {
+            return 200.0;
+        }
+        YamlConfiguration cfg = YamlConfiguration.loadConfiguration(cfgFile);
+        return Math.max(0.0, cfg.getDouble("cost-per-day", 200.0));
+    }
+
+    private boolean recordActivityReport(
+            UUID playerUuid, String playerName, String source, String action,
+            String category, String itemName, int quantity, double amountDelta,
+            double grossAmount, double taxAmount, String details
+    ) {
+        try {
+            Plugin p = Bukkit.getPluginManager().getPlugin("GrandLandReports");
+            if (p == null || !p.isEnabled()) return false;
+            Method m = p.getClass().getMethod(
+                    "record",
+                    UUID.class, String.class, String.class, String.class,
+                    String.class, String.class, int.class, double.class,
+                    double.class, double.class, String.class
+            );
+            Object res = m.invoke(null, playerUuid, playerName, source, action,
+                    category, itemName, quantity, amountDelta, grossAmount, taxAmount, details);
+            return Boolean.TRUE.equals(res);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private void schedulePurchaseCheck(Player player) {
+        UUID uuid = player.getUniqueId();
+        long nowCheck = System.currentTimeMillis();
+        Long existing = pendingCheckUntil.get(uuid);
+        if (existing != null && nowCheck < existing) {
+            return;
+        }
+        pendingCheckUntil.put(uuid, nowCheck + 150L);
+
+        Long beforeEnd = getEndTimeMillis(uuid);
+        Economy econ = getEconomy();
+        double beforeBal = econ != null ? econ.getBalance(player) : -1.0;
+
+        Bukkit.getScheduler().runTaskLater(this, () -> {
+            Long afterEnd = getEndTimeMillis(uuid);
+            if (afterEnd != null && (beforeEnd == null || afterEnd > beforeEnd + 1000L)) {
+                long now = System.currentTimeMillis();
+                long base = (beforeEnd != null && beforeEnd > now) ? beforeEnd : now;
+                long addedMs = Math.max(1000L, afterEnd - base);
+                double cost = 0.0;
+                if (econ != null && beforeBal >= 0.0) {
+                    double diff = beforeBal - econ.getBalance(player);
+                    if (diff > 0.01) {
+                        cost = Math.round(diff * 100.0) / 100.0;
+                    }
+                }
+                if (cost <= 0.0) {
+                    cost = Math.round((addedMs / (double) ONE_DAY_MS) * getCostPerDay() * 100.0) / 100.0;
+                }
+                if (cost > 0.0) {
+                    recordActivityReport(
+                            uuid, player.getName(), "insurance", "purchase",
+                            "State Insurance", "Item Insurance", 1, -cost, cost, cost,
+                            "ItemInsurance policy (+" + formatDuration(addedMs) + ")"
+                    );
+                }
+            }
+        }, 2L);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onInsuranceCommandPre(PlayerCommandPreprocessEvent event) {
+        String msg = event.getMessage().trim().toLowerCase(Locale.ROOT);
+        if (msg.equals("/insurance") || msg.startsWith("/insurance ")
+                || msg.equals("/iteminsurance") || msg.startsWith("/iteminsurance ")) {
+            Player player = event.getPlayer();
+            if (!player.hasPermission("iteminsurance.use") && !player.isOp()) {
+                return;
+            }
+            schedulePurchaseCheck(player);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onInsuranceGuiClick(InventoryClickEvent event) {
+        if (!(event.getWhoClicked() instanceof Player player)) {
+            return;
+        }
+        String rawTitle = event.getView().getTitle();
+        String stripped = rawTitle != null ? ChatColor.stripColor(rawTitle) : null;
+        if (stripped != null && stripped.toLowerCase(Locale.ROOT).contains("insurance")) {
+            schedulePurchaseCheck(player);
+        }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
